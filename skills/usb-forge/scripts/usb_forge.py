@@ -804,10 +804,23 @@ def cmd_pick_iso(args: argparse.Namespace) -> None:
         print(chosen)
 
 
+def _resolve_iso_path(iso_arg: str | None) -> Path:
+    if iso_arg:
+        p = Path(iso_arg)
+    else:
+        if platform.system() != "Windows":
+            raise SystemExit("No ISO path provided (interactive file picker currently supports Windows only).")
+        chosen = pick_iso_windows_dialog()
+        if not chosen:
+            raise SystemExit("Cancelled (no ISO selected).")
+        p = Path(chosen)
+    if not p.is_file():
+        raise SystemExit(f"ISO file not found: {p}")
+    return p
+
+
 def cmd_inspect_iso(args: argparse.Namespace) -> None:
-    iso_path = Path(args.iso)
-    if not iso_path.is_file():
-        raise SystemExit(f"ISO file not found: {iso_path}")
+    iso_path = _resolve_iso_path(args.iso)
     header = inspect_iso_header(iso_path)
     deep = None
     if args.deep:
@@ -846,10 +859,8 @@ def cmd_inspect_iso(args: argparse.Namespace) -> None:
 
 def cmd_list_editions(args: argparse.Namespace) -> None:
     if platform.system() != "Windows":
-        raise SystemExit("`list-editions` requires Windows (uses Mount-DiskImage + DISM).")
-    iso_path = Path(args.iso)
-    if not iso_path.is_file():
-        raise SystemExit(f"ISO file not found: {iso_path}")
+        raise SystemExit("`list-editions` requires Windows (uses Mount-DiskImage + MSWIM header reader).")
+    iso_path = _resolve_iso_path(args.iso)
     data = list_windows_editions(iso_path)
     if args.json:
         print(json.dumps(data, indent=2))
@@ -866,9 +877,7 @@ def cmd_list_editions(args: argparse.Namespace) -> None:
 
 
 def cmd_verify_sha256(args: argparse.Namespace) -> None:
-    iso_path = Path(args.iso)
-    if not iso_path.is_file():
-        raise SystemExit(f"File not found: {iso_path}")
+    iso_path = _resolve_iso_path(args.iso)
     expected = parse_expected_hash(
         args.expected,
         Path(args.checksum_file) if args.checksum_file else None,
@@ -910,9 +919,7 @@ def cmd_make_unattend(args: argparse.Namespace) -> None:
 def cmd_plan(args: argparse.Namespace) -> None:
     if platform.system() != "Windows":
         raise SystemExit("v1 plan generation against live disks currently supports Windows only.")
-    iso_path = Path(args.iso)
-    if not iso_path.is_file():
-        raise SystemExit(f"ISO file not found: {iso_path}")
+    iso_path = _resolve_iso_path(args.iso)
     header = inspect_iso_header(iso_path)
     deep = deep_inspect_windows(iso_path) if args.deep else None
     iso_info = classify_iso(header, deep)
@@ -982,18 +989,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_pick.set_defaults(func=cmd_pick_iso)
 
     p_iso = sub.add_parser("inspect-iso", help="Inspect ISO headers and detect Windows vs Linux layout")
-    p_iso.add_argument("iso", help="Path to ISO file")
+    p_iso.add_argument("iso", nargs="?", help="Path to ISO file (omit to open File Explorer picker)")
     p_iso.add_argument("--deep", action="store_true", help="Mount read-only (Windows) to inspect UEFI/WIM files")
     p_iso.add_argument("--json", action="store_true")
     p_iso.set_defaults(func=cmd_inspect_iso)
 
     p_ed = sub.add_parser("list-editions", help="List Windows editions inside an ISO (Home/Pro/etc.)")
-    p_ed.add_argument("iso", help="Path to Windows ISO file")
+    p_ed.add_argument("iso", nargs="?", help="Path to Windows ISO file (omit to open File Explorer picker)")
     p_ed.add_argument("--json", action="store_true")
     p_ed.set_defaults(func=cmd_list_editions)
 
     p_sha = sub.add_parser("verify-sha256", help="Compute and optionally verify SHA-256 hash of an ISO")
-    p_sha.add_argument("iso", help="Path to ISO/image file")
+    p_sha.add_argument("iso", nargs="?", help="Path to ISO/image file (omit to open File Explorer picker)")
     p_sha.add_argument("--expected", help="Expected 64-char SHA-256 hex digest")
     p_sha.add_argument("--checksum-file", help="Path to SHA256SUMS file")
     p_sha.add_argument("--json", action="store_true")
@@ -1010,7 +1017,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_plan = sub.add_parser("plan", help="Generate a verified dry-run flashing plan (never erases)")
     p_plan.add_argument("--disk", type=int, required=True, help="Target USB DiskNumber")
-    p_plan.add_argument("--iso", required=True, help="Path to ISO file")
+    p_plan.add_argument("--iso", help="Path to ISO file (omit to open File Explorer picker)")
     p_plan.add_argument("--mode", choices=["auto", "windows", "raw"], default="auto")
     p_plan.add_argument(
         "--partition-scheme",

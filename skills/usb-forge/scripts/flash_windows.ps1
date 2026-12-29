@@ -17,8 +17,7 @@ param(
     [Parameter(Mandatory = $true)]
     [int]$DiskNumber,
 
-    [Parameter(Mandatory = $true)]
-    [string]$IsoPath,
+    [string]$IsoPath = "",
 
     [ValidateSet("windows", "raw")]
     [string]$Mode = "windows",
@@ -184,7 +183,19 @@ function Copy-TreeWithProgress {
     Write-Host ""
 }
 
-# 1. Validate inputs
+# 1. Validate inputs (open native File Explorer picker automatically if -IsoPath is omitted)
+if (-not $IsoPath) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = "Select Windows or Linux ISO Image"
+    $dlg.Filter = "ISO Images (*.iso)|*.iso|All Files (*.*)|*.*"
+    $dlg.InitialDirectory = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads'
+    if ($dlg.ShowDialog() -ne [System.Windows.Forms.DialogResult]::OK) {
+        Write-Host "Cancelled (no ISO selected)." -ForegroundColor Yellow
+        exit 0
+    }
+    $IsoPath = $dlg.FileName
+}
 if (-not (Test-Path -LiteralPath $IsoPath -PathType Leaf)) {
     throw "ISO file not found: $IsoPath"
 }

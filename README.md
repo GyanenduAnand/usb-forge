@@ -37,7 +37,7 @@ Flashing a USB drive permanently erases the target disk. `usb-forge` enforces sa
 
 ## Features (v1)
 
-- **Easy ISO Selection:** `find-isos` scans `Downloads`/`Desktop`/`Documents`, or `pick-iso` opens a native Windows File Explorer dialog.
+- **Easy ISO Selection:** Omit the ISO path on any command (`inspect-iso`, `list-editions`, `verify-sha256`, `plan`, or `flash_windows.ps1`) to pop open the native Windows File Explorer browse dialog automatically — or use `find-isos` to scan `Downloads`/`Desktop`/`Documents`.
 - **Safe Drive Picker:** `list-drives` shows only USB-eligible drives and explains why other disks are blocked.
 - **Windows Edition Picker:** `list-editions <iso>` lists every edition (Home/Pro/Education/etc.); pass `--edition-index <N>` to export only one (faster & smaller USB) or `--unlock-all-editions` (`sources\ei.cfg`) to pick during Setup.
 - **Simple GPT / MBR Toggle:** `--partition-scheme gpt` (modern UEFI, default) or `--partition-scheme mbr` (older Legacy BIOS + `bootsect`).

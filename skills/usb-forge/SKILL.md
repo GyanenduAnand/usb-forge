@@ -23,15 +23,16 @@ Turn plain-English requests into a **safe, verified bootable USB pendrive** (Ruf
 
 Let `<skill>` be the directory containing this `SKILL.md`.
 
-### 1. Pick the ISO easily (no manual typing required)
+### 1. Pick the ISO easily (no typing or placeholders!)
 If the user already gave an ISO path, use it. Otherwise:
-- First scan common folders automatically:
-  ```powershell
-  python "<skill>/scripts/usb_forge.py" find-isos
-  ```
-- If none are found (or the user wants to browse), open the native Windows File Explorer dialog:
+- **Recommended — Native File Explorer browse dialog:**
   ```powershell
   python "<skill>/scripts/usb_forge.py" pick-iso
+  ```
+  *(Omitting the ISO path in `inspect-iso`, `list-editions`, `verify-sha256`, `plan`, or `flash_windows.ps1` also opens the browse dialog automatically!)*
+- Or auto-scan common folders (`Downloads`, `Desktop`, `Documents`):
+  ```powershell
+  python "<skill>/scripts/usb_forge.py" find-isos
   ```
 - If the user has not downloaded an ISO yet, point them to the **official** download page (e.g., Microsoft Windows 11/10 Download, Ubuntu, Fedora, Debian). Never download unofficial/pirated ISOs.
 
