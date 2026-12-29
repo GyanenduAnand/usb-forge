@@ -255,8 +255,22 @@ if ($Mode -eq "windows") {
     }
 
     Write-Host "Cleaning Disk $DiskNumber and creating $PartitionScheme + $resolvedFs partition..." -ForegroundColor Cyan
-    Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false
-    Initialize-Disk -Number $DiskNumber -PartitionStyle $PartitionScheme
+    Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 500
+    $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
+    $null = Assert-SafeUsbDisk -Disk $disk -MinBytes $minNeeded
+    $curStyle = ([string]$disk.PartitionStyle).ToUpperInvariant()
+    if ($curStyle -eq "RAW") {
+        Initialize-Disk -Number $DiskNumber -PartitionStyle $PartitionScheme
+    } elseif ($curStyle -ne $PartitionScheme) {
+        $dpStyle = if ($PartitionScheme -eq "GPT") { "gpt" } else { "mbr" }
+        Write-Host "Converting Disk $DiskNumber from $curStyle to $PartitionScheme..." -ForegroundColor Cyan
+        $dpOut = "select disk $DiskNumber`nclean`nconvert $dpStyle`n" | diskpart
+        if ($LASTEXITCODE -ne 0) { throw "diskpart clean/convert $dpStyle failed:`n$dpOut" }
+        Start-Sleep -Milliseconds 500
+    } else {
+        Write-Host "Disk $DiskNumber is already initialized as $PartitionScheme; creating partition..." -ForegroundColor Gray
+    }
     if ($PartitionScheme -eq "MBR") {
         $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter -IsActive
     } else {
