@@ -155,9 +155,11 @@ function Copy-TreeWithProgress {
             New-Item -ItemType Directory -Path $destDir -Force | Out-Null
         }
 
-        $inFs = [System.IO.File]::Open($entry.File.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
-        $outFs = [System.IO.File]::Open($destFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
+        $inFs = $null
+        $outFs = $null
         try {
+            $inFs = [System.IO.File]::Open($entry.File.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+            $outFs = [System.IO.File]::Open($destFile, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::None)
             while (($read = $inFs.Read($buffer, 0, $bufSize)) -gt 0) {
                 $outFs.Write($buffer, 0, $read)
                 $copiedBytes += $read
@@ -166,9 +168,12 @@ function Copy-TreeWithProgress {
                     $lastDraw = $sw.ElapsedMilliseconds
                 }
             }
+        } catch {
+            Write-Host ""
+            throw "Failed copying '$($entry.Rel)': $($_.Exception.Message)"
         } finally {
-            $outFs.Close()
-            $inFs.Close()
+            if ($outFs) { $outFs.Close() }
+            if ($inFs) { $inFs.Close() }
         }
         # Clear read-only attribute inherited from mounted ISO files
         try { [System.IO.File]::SetAttributes($destFile, [System.IO.FileAttributes]::Normal) } catch {}
