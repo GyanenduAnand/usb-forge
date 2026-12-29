@@ -83,15 +83,23 @@ python "<skill>/scripts/usb_forge.py" plan --disk <N> --iso "<path-to-iso>" --mo
 
 Run the generated **dry-run command** (no `-Execute`) to verify all PowerShell guardrails pass with zero changes to any disk.
 
-### 7. Hand off the elevated execution command (with live progress bar)
+### 7. Hand off the elevated execution command (NO placeholders + one-click UAC!)
 Show a crisp confirmation summary:
 - **Disk:** `Disk <N>` · model · serial · size · current drive letter(s)
-- **ISO:** filename · size · SHA-256 status
-- **Partition scheme:** `GPT (UEFI)` or `MBR (Legacy BIOS)` or `RAW (Linux hybrid)`
+- **ISO:** exact full path · size · SHA-256 status
+- **Partition scheme:** `GPT (UEFI)` or `MBR (Legacy BIOS)` or `RAW (Linux hybrid)` + filesystem (`FAT32` / `NTFS`)
 - **Windows options:** edition choice, `ei.cfg` status, `autounattend.xml` bypasses (if applicable)
 - **Warning:** All data on `Disk <N>` will be permanently erased.
 
-Provide the exact `-Execute` command for the user to run in an **Administrator PowerShell**. When run, the script:
+**ALWAYS fill in the exact real ISO path, disk number, and script paths — NEVER leave `<ISO_PATH>` or `<N>` placeholders in a command you tell the user to run.**
+
+Give the user a **one-click UAC elevation launcher** (works from any normal PowerShell — pops the Windows Admin "Yes" prompt automatically so they don't have to hunt for "Run as Administrator"):
+```powershell
+Start-Process powershell -Verb RunAs -ArgumentList @('-NoExit','-STA','-NoProfile','-ExecutionPolicy','Bypass','-File','<exact-script-path>','-DiskNumber','<exact-N>','-IsoPath','<exact-iso-path>','-Mode','windows','-PartitionScheme','GPT','-FileSystem','FAT32','-Label','WIN11_USB','-Execute')
+```
+*(Or when the user explicitly confirms in chat, run that `Start-Process -Verb RunAs` command for them so the Windows UAC prompt pops right up — they click **Yes** and type `ERASE DISK <N>` in the elevated window!)*
+
+When run, the script:
 1. Prompts them to type `ERASE DISK <N>`
 2. Shows a live inline progress bar (`[############------------]  50.0% (2.30/4.60 GiB) | 85.4 MB/s | ETA 0:27`) plus native DISM progress when exporting/splitting WIM images
 3. Verifies the first 16 MiB SHA-256 after raw Linux writes

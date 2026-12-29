@@ -288,10 +288,21 @@ if ($Mode -eq "windows") {
     } else {
         Write-Host "Disk $DiskNumber is already initialized as $PartitionScheme; creating partition..." -ForegroundColor Gray
     }
-    if ($PartitionScheme -eq "MBR") {
-        $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter -IsActive
+    $fat32MaxVolBytes = 34252364185L  # ~31.9 GiB safe cap (avoids 32 GiB FAT32 limit in Windows Format-Volume)
+    $useCappedSize = ($resolvedFs -eq "FAT32" -and [int64]$disk.Size -gt 32GB)
+    if ($useCappedSize) {
+        Write-Host "Note: USB is larger than 32 GiB. Creating a 31.9 GiB FAT32 partition for universal Windows 10/11 compatibility." -ForegroundColor Yellow
+        if ($PartitionScheme -eq "MBR") {
+            $part = New-Partition -DiskNumber $DiskNumber -Size $fat32MaxVolBytes -AssignDriveLetter -IsActive
+        } else {
+            $part = New-Partition -DiskNumber $DiskNumber -Size $fat32MaxVolBytes -AssignDriveLetter
+        }
     } else {
-        $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter
+        if ($PartitionScheme -eq "MBR") {
+            $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter -IsActive
+        } else {
+            $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter
+        }
     }
     $null = Format-Volume -Partition $part -FileSystem $resolvedFs -NewFileSystemLabel $Label -Confirm:$false
     $driveLetter = $part.DriveLetter
