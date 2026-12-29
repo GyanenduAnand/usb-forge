@@ -1,8 +1,14 @@
 # usb-forge
 
+![usb-forge — Prompt to Bootable USB](docs/images/usb-forge-hero.jpg)
+
 An open-source, Rufus-inspired **Agent Skill** that lets you create safe, verified bootable USB pendrives from plain-English prompts in **Antigravity**, **Claude Code**, **Cursor**, **Codex**, and other agents.
 
 > **v1 status:** Windows host support (zero external Python dependencies, standard PowerShell + DISM). Linux & macOS backends are planned for v2.
+
+## How It Works
+
+![How usb-forge Works — 4-step wireframe diagram](docs/images/usb-forge-workflow-wireframe.jpg)
 
 ## What You Can Ask
 
