@@ -95,7 +95,7 @@ function Assert-SafeUsbDisk {
         $haveGiB = [math]::Round($Disk.Size / 1GB, 2)
         throw "SAFETY BLOCK: Disk $($Disk.Number) is ${haveGiB} GiB (> 256 GiB cap). Pass -AllowLargeUsb only if you are 100% sure it is a USB flash drive."
     }
-    return $letters
+    return ,$letters
 }
 
 function Write-InlineProgressBar {
@@ -194,7 +194,8 @@ if ($UnattendXml -and -not (Test-Path -LiteralPath $UnattendXml -PathType Leaf))
 # 2. Fetch and strictly validate target disk
 $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
 $minNeeded = $isoBytes + $MinOverheadBytes
-$letters = Assert-SafeUsbDisk -Disk $disk -MinBytes $minNeeded
+$letters = @(Assert-SafeUsbDisk -Disk $disk -MinBytes $minNeeded)
+$letters = @($letters | ForEach-Object { $_ } | Where-Object { $_ })
 $letterDisplay = if ($letters.Count -gt 0) { ($letters | ForEach-Object { "${_}:" }) -join ", " } else { "(no drive letter)" }
 $sizeGiB = [math]::Round($disk.Size / 1GB, 2)
 $isoGiB = [math]::Round($isoBytes / 1GB, 2)
