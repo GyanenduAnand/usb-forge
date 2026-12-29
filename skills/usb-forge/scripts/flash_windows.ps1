@@ -183,6 +183,33 @@ function Copy-TreeWithProgress {
     Write-Host ""
 }
 
+function Invoke-DismSplitWithNotice {
+    param(
+        [Parameter(Mandatory = $true)][string]$ImageFile,
+        [Parameter(Mandatory = $true)][string]$SwmFile,
+        [int]$FileSizeMb = 3800
+    )
+    Write-Host "Splitting install.wim into <=${FileSizeMb} MiB parts for FAT32..." -ForegroundColor Cyan
+    $shownWait = $false
+    & dism /Split-Image "/ImageFile:$ImageFile" "/SWMFile:$SwmFile" "/FileSize:$FileSizeMb" | ForEach-Object {
+        Write-Host $_
+        if (-not $shownWait -and $_ -match '^Version:') {
+            $shownWait = $true
+            Write-Host ""
+            Write-Host ">>> PLEASE WAIT: DISM is splitting install.wim onto your USB (no % bar is shown)." -ForegroundColor Yellow
+            Write-Host ">>> This usually takes 5-15 minutes depending on USB speed." -ForegroundColor Yellow
+            Write-Host ">>> Do NOT close PowerShell or unplug your USB until you see 'DONE!'." -ForegroundColor Yellow
+        }
+    }
+    $dismExit = $LASTEXITCODE
+    if (-not $shownWait) {
+        Write-Host ">>> PLEASE WAIT completed (DISM exited with code $dismExit)." -ForegroundColor Yellow
+    }
+    if ($dismExit -ne 0) {
+        throw "DISM /Split-Image failed with exit code $dismExit"
+    }
+}
+
 # 1. Validate inputs (open native File Explorer picker automatically if -IsoPath is omitted)
 if (-not $IsoPath) {
     Add-Type -AssemblyName System.Windows.Forms
@@ -338,8 +365,7 @@ if ($Mode -eq "windows") {
             $expLen = (Get-Item -LiteralPath $exportedWim).Length
             if ($resolvedFs -eq "FAT32" -and $expLen -gt $Fat32MaxBytes) {
                 Write-Host "Exported install.wim > 4 GiB. Splitting into <=3800 MiB install.swm parts for FAT32..." -ForegroundColor Yellow
-                dism /Split-Image "/ImageFile:$exportedWim" "/SWMFile:$(Join-Path $usbRoot 'sources\install.swm')" /FileSize:3800
-                if ($LASTEXITCODE -ne 0) { throw "DISM /Split-Image failed with exit code $LASTEXITCODE" }
+                Invoke-DismSplitWithNotice -ImageFile $exportedWim -SwmFile (Join-Path $usbRoot 'sources\install.swm') -FileSizeMb 3800
             } else {
                 Copy-Item -LiteralPath $exportedWim -Destination (Join-Path $usbRoot "sources\install.wim") -Force
             }
@@ -349,8 +375,7 @@ if ($Mode -eq "windows") {
 
             $targetSwm = Join-Path $usbRoot "sources\install.swm"
             New-Item -ItemType Directory -Path (Split-Path $targetSwm) -Force | Out-Null
-            dism /Split-Image "/ImageFile:$installWim" "/SWMFile:$targetSwm" /FileSize:3800
-            if ($LASTEXITCODE -ne 0) { throw "DISM /Split-Image failed with exit code $LASTEXITCODE" }
+            Invoke-DismSplitWithNotice -ImageFile $installWim -SwmFile $targetSwm -FileSizeMb 3800
         } elseif ($resolvedFs -eq "FAT32" -and (Test-Path -LiteralPath $installEsd) -and ((Get-Item -LiteralPath $installEsd).Length -gt $Fat32MaxBytes)) {
             throw "sources\install.esd exceeds FAT32's 4 GiB limit! Re-run with -FileSystem NTFS (to keep all editions) OR pass -EditionIndex <N> (to export one edition for FAT32)."
         } else {
