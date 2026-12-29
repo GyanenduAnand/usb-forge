@@ -140,6 +140,50 @@ The operation completed successfully.
         self.assertEqual(editions[1]["name"], "Windows 11 Pro")
         self.assertIn("17,001,222,111", editions[1]["size"])
 
+    def test_parse_wim_xml_non_admin(self) -> None:
+        xml_sample = """<WIM>
+          <TOTALBYTES>7689907208</TOTALBYTES>
+          <IMAGE INDEX="1">
+            <NAME>Windows 11 Home</NAME>
+            <DESCRIPTION>Windows 11 Home</DESCRIPTION>
+            <TOTALBYTES>33328889999</TOTALBYTES>
+          </IMAGE>
+          <IMAGE INDEX="3">
+            <NAME>Windows 11 Pro</NAME>
+            <DESCRIPTION>Windows 11 Pro</DESCRIPTION>
+            <TOTALBYTES>34316888111</TOTALBYTES>
+          </IMAGE>
+        </WIM>"""
+        editions = usb_forge.parse_wim_xml(xml_sample)
+        self.assertEqual(len(editions), 2)
+        self.assertEqual(editions[0]["index"], 1)
+        self.assertEqual(editions[0]["name"], "Windows 11 Home")
+        self.assertEqual(editions[1]["index"], 3)
+        self.assertEqual(editions[1]["name"], "Windows 11 Pro")
+
+    def test_large_install_esd_recommends_ntfs_or_single_edition(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            iso = Path(tmp) / "Win11Aio.iso"
+            _write_synthetic_iso(iso, volume_id="26300.9711", udf=True, el_torito=True)
+            header = usb_forge.inspect_iso_header(iso)
+            deep = {
+                "has_windows_setup": True,
+                "has_install_wim": False,
+                "install_wim_bytes": 0,
+                "has_install_esd": True,
+                "install_esd_bytes": 7 * 1024**3,
+                "largest_file_bytes": 7 * 1024**3,
+            }
+            info = usb_forge.classify_iso(header, deep)
+            self.assertTrue(info["esd_exceeds_fat32"])
+            self.assertEqual(info["recommended_mode"], "windows-ntfs-or-single-edition")
+
+            plan_all = usb_forge.build_plan(iso_info=info, disk=_make_disk(), mode="auto")
+            self.assertEqual(plan_all["filesystem"], "NTFS")
+
+            plan_single = usb_forge.build_plan(iso_info=info, disk=_make_disk(), mode="auto", edition_index=3)
+            self.assertEqual(plan_single["filesystem"], "FAT32")
+
     def test_sha256_and_checksum_file(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             iso = Path(tmp) / "ubuntu-24.04.iso"

@@ -275,8 +275,35 @@ def parse_dism_wim_info(dism_output: str) -> list[dict[str, Any]]:
     return editions
 
 
+def parse_wim_xml(xml_text: str) -> list[dict[str, Any]]:
+    """Parse UTF-16LE XML metadata stored inside a WIM/ESD MSWIM header."""
+    cleaned = xml_text.lstrip("\ufeff").strip()
+    if not cleaned:
+        return []
+    root = ET.fromstring(cleaned)
+    editions: list[dict[str, Any]] = []
+    for img in root.findall(".//IMAGE"):
+        idx_raw = img.attrib.get("INDEX", "").strip()
+        if not idx_raw.isdigit():
+            continue
+        name = (img.findtext("NAME") or img.findtext("DISPLAYNAME") or "").strip()
+        desc = (img.findtext("DESCRIPTION") or img.findtext("DISPLAYDESCRIPTION") or "").strip()
+        total_bytes_raw = (img.findtext("TOTALBYTES") or "").strip()
+        size_label = format_size(int(total_bytes_raw)) if total_bytes_raw.isdigit() else ""
+        editions.append(
+            {
+                "index": int(idx_raw),
+                "name": name,
+                "description": desc,
+                "size": size_label,
+            }
+        )
+    editions.sort(key=lambda e: e["index"])
+    return editions
+
+
 def list_windows_editions(iso_path: Path) -> dict[str, Any]:
-    """Mount a Windows ISO read-only and enumerate editions inside install.wim / install.esd."""
+    """Mount a Windows ISO read-only and read WIM/ESD XML metadata without requiring Admin."""
     escaped = str(iso_path.resolve()).replace("'", "''")
     ps = f"""
 $img = Mount-DiskImage -ImagePath '{escaped}' -Access ReadOnly -PassThru -ErrorAction Stop
@@ -289,17 +316,32 @@ try {{
     $esd = Join-Path $root 'sources\\install.esd'
     $target = if (Test-Path -LiteralPath $wim) {{ $wim }} elseif (Test-Path -LiteralPath $esd) {{ $esd }} else {{ '' }}
     if (-not $target) {{ throw "No sources\\install.wim or sources\\install.esd found. Is this a Windows ISO?" }}
-    $info = dism /Get-WimInfo "/WimFile:$target" | Out-String
+    $fs = [System.IO.File]::Open($target, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)
+    try {{
+        $hdr = New-Object byte[] 208
+        [void]$fs.Read($hdr, 0, 208)
+        $magic = [System.Text.Encoding]::ASCII.GetString($hdr, 0, 5)
+        if ($magic -ne 'MSWIM') {{ throw "Unexpected WIM/ESD header magic: $magic" }}
+        $xmlSize = [int64]([BitConverter]::ToUInt64($hdr, 72) -band 0x00FFFFFFFFFFFFFFL)
+        $xmlOff = [BitConverter]::ToInt64($hdr, 80)
+        if ($xmlSize -le 0 -or $xmlOff -le 0) {{ throw "Invalid WIM/ESD XML metadata offset." }}
+        [void]$fs.Seek($xmlOff, [System.IO.SeekOrigin]::Begin)
+        $xbytes = New-Object byte[] $xmlSize
+        [void]$fs.Read($xbytes, 0, [int]$xmlSize)
+        $xmlText = [System.Text.Encoding]::Unicode.GetString($xbytes).TrimStart([char]0xFEFF)
+    }} finally {{
+        $fs.Close()
+    }}
     [PSCustomObject]@{{
         image_file = if ($target -eq $wim) {{ 'sources\\install.wim' }} else {{ 'sources\\install.esd' }}
-        raw_output = $info
+        xml_text   = $xmlText
     }} | ConvertTo-Json -Depth 2 -Compress
 }} finally {{
     Dismount-DiskImage -ImagePath '{escaped}' -ErrorAction SilentlyContinue | Out-Null
 }}
 """
     payload = _powershell_json(ps)
-    editions = parse_dism_wim_info(payload.get("raw_output", ""))
+    editions = parse_wim_xml(payload.get("xml_text", ""))
     return {
         "iso": str(iso_path.resolve()),
         "image_file": payload.get("image_file", ""),
@@ -428,8 +470,10 @@ def classify_iso(header: dict[str, Any], deep: dict[str, Any] | None = None) -> 
         result["deep"] = deep
         largest = int(deep.get("largest_file_bytes") or 0)
         wim_bytes = int(deep.get("install_wim_bytes") or 0)
+        esd_bytes = int(deep.get("install_esd_bytes") or 0)
         result["exceeds_fat32_4gb_limit"] = largest > FAT32_MAX_FILE_BYTES
         result["wim_needs_split_for_fat32"] = wim_bytes > FAT32_MAX_FILE_BYTES
+        result["esd_exceeds_fat32"] = esd_bytes > FAT32_MAX_FILE_BYTES
         if deep.get("has_windows_setup") and (deep.get("has_install_wim") or deep.get("has_install_esd")):
             result["detected_os_family"] = "windows"
         elif deep.get("has_linux_casper") or deep.get("has_linux_boot") or deep.get("linux_disk_info"):
@@ -442,6 +486,17 @@ def classify_iso(header: dict[str, Any], deep: dict[str, Any] | None = None) -> 
             result["recommendation"] = (
                 "GPT (UEFI) or MBR (Legacy BIOS) + FAT32, automatically splitting sources/install.wim "
                 "into <=3800 MiB install.swm parts via DISM."
+            )
+        elif result.get("esd_exceeds_fat32"):
+            result["recommended_mode"] = "windows-ntfs-or-single-edition"
+            result["recommendation"] = (
+                "sources/install.esd exceeds FAT32's 4 GiB file limit! Use NTFS (keeps all editions, fast copy) "
+                "OR pick one edition (--edition-index <N>) with FAT32 (exports + splits cleanly for strict UEFI)."
+            )
+        elif result.get("exceeds_fat32_4gb_limit"):
+            result["recommended_mode"] = "windows-ntfs"
+            result["recommendation"] = (
+                "ISO contains a file larger than FAT32's 4 GiB limit. Use NTFS."
             )
         else:
             result["recommended_mode"] = "windows-fat32"
@@ -535,6 +590,7 @@ def build_plan(
     disk: DiskCandidate,
     mode: str,
     partition_scheme: str = "gpt",
+    filesystem: str = "auto",
     label: str = "USB_BOOT",
     edition_index: int = 0,
     unlock_all_editions: bool = False,
@@ -544,6 +600,9 @@ def build_plan(
     scheme = partition_scheme.lower()
     if scheme not in ("gpt", "mbr"):
         raise ValueError("partition_scheme must be 'gpt' or 'mbr'")
+    fs_req = filesystem.lower()
+    if fs_req not in ("auto", "fat32", "ntfs"):
+        raise ValueError("filesystem must be 'auto', 'fat32', or 'ntfs'")
     if edition_index < 0:
         raise ValueError("edition_index must be >= 0")
 
@@ -571,6 +630,20 @@ def build_plan(
         else:
             resolved_mode = "windows" if iso_info.get("detected_os_family") == "windows" else "raw"
 
+    # Choose filesystem safely (never fail silently on >4 GiB install.esd!)
+    if resolved_mode == "windows":
+        if fs_req == "auto":
+            if iso_info.get("esd_exceeds_fat32") and edition_index == 0:
+                resolved_fs = "NTFS"
+            elif iso_info.get("exceeds_fat32_4gb_limit") and not iso_info.get("wim_needs_split_for_fat32") and edition_index == 0:
+                resolved_fs = "NTFS"
+            else:
+                resolved_fs = "FAT32"
+        else:
+            resolved_fs = fs_req.upper()
+    else:
+        resolved_fs = "RAW"
+
     script_path = Path(__file__).resolve().parent / "flash_windows.ps1"
     dry_cmd = [
         "powershell",
@@ -590,6 +663,7 @@ def build_plan(
     ]
     if resolved_mode == "windows":
         dry_cmd.extend(["-PartitionScheme", scheme.upper()])
+        dry_cmd.extend(["-FileSystem", resolved_fs])
         if edition_index > 0:
             dry_cmd.extend(["-EditionIndex", str(edition_index)])
         if unlock_all_editions:
@@ -605,16 +679,21 @@ def build_plan(
         scheme_desc = "GPT (modern UEFI)" if scheme == "gpt" else "MBR (Legacy BIOS + bootsect)"
         steps = [
             f"Re-verify Disk {disk.number} ({disk.friendly_name}, {disk.size_gb} GiB) is USB and not system/boot",
-            f"Clear Disk {disk.number}, initialize as {scheme_desc}, create FAT32 partition labeled '{label}'",
+            f"Clear Disk {disk.number}, initialize as {scheme_desc}, create {resolved_fs} partition labeled '{label}'",
             f"Mount ISO read-only: {iso_info['name']}",
         ]
         if edition_index > 0:
+            split_note = ", auto-splitting if > 4 GiB" if resolved_fs == "FAT32" else ""
             steps.append(
-                f"Copy ISO files with live progress bar (export ONLY Windows edition index {edition_index} via DISM, auto-splitting if > 4 GiB)"
+                f"Copy ISO files with live progress bar (export ONLY Windows edition index {edition_index} via DISM{split_note})"
+            )
+        elif resolved_fs == "FAT32":
+            steps.append(
+                "Copy all ISO files with live progress bar (auto-splitting sources/install.wim via DISM if > 4 GiB)"
             )
         else:
             steps.append(
-                "Copy all ISO files with live progress bar (auto-splitting sources/install.wim via DISM if > 4 GiB)"
+                "Copy all ISO files directly to NTFS with live progress bar (supports > 4 GiB install.esd/install.wim without splitting)"
             )
         if unlock_all_editions:
             steps.append("Write sources\\ei.cfg so Windows Setup shows the edition picker (ignores OEM BIOS key)")
@@ -635,6 +714,7 @@ def build_plan(
         "status": "READY_FOR_REVIEW",
         "mode": resolved_mode,
         "partition_scheme": scheme.upper() if resolved_mode == "windows" else "RAW/ISO-HYBRID",
+        "filesystem": resolved_fs,
         "edition_index": edition_index if (resolved_mode == "windows" and edition_index > 0) else None,
         "unlock_all_editions": bool(unlock_all_editions and resolved_mode == "windows"),
         "disk": asdict(disk),
@@ -753,6 +833,11 @@ def cmd_inspect_iso(args: argparse.Namespace) -> None:
                 f"  install.wim: {format_size(deep['install_wim_bytes'])} "
                 f"(split needed for FAT32: {info['wim_needs_split_for_fat32']})"
             )
+        if deep["has_install_esd"]:
+            print(
+                f"  install.esd: {format_size(deep['install_esd_bytes'])} "
+                f"(exceeds FAT32 4 GiB limit: {info['esd_exceeds_fat32']})"
+            )
         if deep["linux_disk_info"]:
             print(f"  Linux .disk/info: {deep['linux_disk_info']}")
     print(f"  Recommended mode: {info['recommended_mode']}")
@@ -840,6 +925,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
         disk=disks[args.disk],
         mode=args.mode,
         partition_scheme=args.partition_scheme,
+        filesystem=args.filesystem,
         label=args.label,
         edition_index=args.edition_index,
         unlock_all_editions=args.unlock_all_editions,
@@ -854,7 +940,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
             for reason in plan["block_reasons"]:
                 print(f"  BLOCKED: {reason}")
             raise SystemExit(2)
-        print(f"Mode: {plan['mode']} | Partition scheme: {plan['partition_scheme']}")
+        print(f"Mode: {plan['mode']} | Partition scheme: {plan['partition_scheme']} | FileSystem: {plan['filesystem']}")
         if plan["edition_index"]:
             print(f"Windows edition index: {plan['edition_index']}")
         if plan["unlock_all_editions"]:
@@ -931,6 +1017,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["gpt", "mbr"],
         default="gpt",
         help="gpt = modern UEFI PCs (default); mbr = older Legacy BIOS PCs",
+    )
+    p_plan.add_argument(
+        "--filesystem",
+        choices=["auto", "fat32", "ntfs"],
+        default="auto",
+        help="auto chooses FAT32 when safe, or NTFS for >4 GiB install.esd multi-edition ISOs",
     )
     p_plan.add_argument("--label", default="USB_BOOT", help="FAT32 volume label (windows mode)")
     p_plan.add_argument(

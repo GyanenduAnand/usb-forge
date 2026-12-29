@@ -26,6 +26,9 @@ param(
     [ValidateSet("GPT", "MBR")]
     [string]$PartitionScheme = "GPT",
 
+    [ValidateSet("AUTO", "FAT32", "NTFS")]
+    [string]$FileSystem = "AUTO",
+
     [ValidatePattern("^[A-Za-z0-9_ -]{1,11}$")]
     [string]$Label = "USB_BOOT",
 
@@ -203,7 +206,7 @@ Write-Host "  ISO       : $($isoItem.Name) (${isoGiB} GiB)"
 Write-Host "  Mode      : $Mode"
 if ($Mode -eq "windows") {
     $schemeHint = if ($PartitionScheme -eq "GPT") { "GPT (modern UEFI)" } else { "MBR (older Legacy BIOS)" }
-    Write-Host "  Partition : $schemeHint | FAT32 | Label: $Label"
+    Write-Host "  Partition : $schemeHint | FileSystem: $FileSystem | Label: $Label"
     if ($EditionIndex -gt 0) { Write-Host "  Edition   : Export ONLY index $EditionIndex via DISM" }
     if ($UnlockAllEditions) { Write-Host "  Editions  : Unlock picker via sources\ei.cfg" }
     if ($UnattendXml) { Write-Host "  Unattend  : Copy autounattend.xml -> USB root" }
@@ -231,7 +234,27 @@ $disk = Get-Disk -Number $DiskNumber -ErrorAction Stop
 $null = Assert-SafeUsbDisk -Disk $disk -MinBytes $minNeeded
 
 if ($Mode -eq "windows") {
-    Write-Host "Cleaning Disk $DiskNumber and creating $PartitionScheme + FAT32 partition..." -ForegroundColor Cyan
+    # Decide FAT32 vs NTFS safely before erasing disk (mount ISO read-only to check >4 GiB install.esd)
+    $resolvedFs = $FileSystem
+    if ($resolvedFs -eq "AUTO") {
+        $resolvedFs = "FAT32"
+        $probeImg = Mount-DiskImage -ImagePath $isoFull -Access ReadOnly -PassThru
+        try {
+            Start-Sleep -Milliseconds 300
+            $probeVol = $probeImg | Get-Volume | Where-Object { $_.DriveLetter } | Select-Object -First 1
+            if ($probeVol) {
+                $probeEsd = Join-Path "$($probeVol.DriveLetter):\" "sources\install.esd"
+                if ($EditionIndex -eq 0 -and (Test-Path -LiteralPath $probeEsd) -and ((Get-Item -LiteralPath $probeEsd).Length -gt $Fat32MaxBytes)) {
+                    $resolvedFs = "NTFS"
+                    Write-Host "Auto-selected NTFS because sources\install.esd > 4 GiB (keeps all editions without converting)." -ForegroundColor Yellow
+                }
+            }
+        } finally {
+            Dismount-DiskImage -ImagePath $isoFull -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
+
+    Write-Host "Cleaning Disk $DiskNumber and creating $PartitionScheme + $resolvedFs partition..." -ForegroundColor Cyan
     Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false
     Initialize-Disk -Number $DiskNumber -PartitionStyle $PartitionScheme
     if ($PartitionScheme -eq "MBR") {
@@ -239,7 +262,7 @@ if ($Mode -eq "windows") {
     } else {
         $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -AssignDriveLetter
     }
-    $null = Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel $Label -Confirm:$false
+    $null = Format-Volume -Partition $part -FileSystem $resolvedFs -NewFileSystemLabel $Label -Confirm:$false
     $driveLetter = $part.DriveLetter
     $usbRoot = "${driveLetter}:\"
 
@@ -271,14 +294,14 @@ if ($Mode -eq "windows") {
             if ($LASTEXITCODE -ne 0) { throw "DISM /Export-Image failed with exit code $LASTEXITCODE" }
 
             $expLen = (Get-Item -LiteralPath $exportedWim).Length
-            if ($expLen -gt $Fat32MaxBytes) {
+            if ($resolvedFs -eq "FAT32" -and $expLen -gt $Fat32MaxBytes) {
                 Write-Host "Exported install.wim > 4 GiB. Splitting into <=3800 MiB install.swm parts for FAT32..." -ForegroundColor Yellow
                 dism /Split-Image "/ImageFile:$exportedWim" "/SWMFile:$(Join-Path $usbRoot 'sources\install.swm')" /FileSize:3800
                 if ($LASTEXITCODE -ne 0) { throw "DISM /Split-Image failed with exit code $LASTEXITCODE" }
             } else {
                 Copy-Item -LiteralPath $exportedWim -Destination (Join-Path $usbRoot "sources\install.wim") -Force
             }
-        } elseif ((Test-Path -LiteralPath $installWim) -and ((Get-Item -LiteralPath $installWim).Length -gt $Fat32MaxBytes)) {
+        } elseif ($resolvedFs -eq "FAT32" -and (Test-Path -LiteralPath $installWim) -and ((Get-Item -LiteralPath $installWim).Length -gt $Fat32MaxBytes)) {
             Write-Host "Detected sources\install.wim > 4 GiB. Copying base files with progress, then splitting via DISM..." -ForegroundColor Yellow
             Copy-TreeWithProgress -SourceRoot $isoRoot -DestRoot $usbRoot -ExcludeRelPaths @("sources\install.wim")
 
@@ -286,6 +309,8 @@ if ($Mode -eq "windows") {
             New-Item -ItemType Directory -Path (Split-Path $targetSwm) -Force | Out-Null
             dism /Split-Image "/ImageFile:$installWim" "/SWMFile:$targetSwm" /FileSize:3800
             if ($LASTEXITCODE -ne 0) { throw "DISM /Split-Image failed with exit code $LASTEXITCODE" }
+        } elseif ($resolvedFs -eq "FAT32" -and (Test-Path -LiteralPath $installEsd) -and ((Get-Item -LiteralPath $installEsd).Length -gt $Fat32MaxBytes)) {
+            throw "sources\install.esd exceeds FAT32's 4 GiB limit! Re-run with -FileSystem NTFS (to keep all editions) OR pass -EditionIndex <N> (to export one edition for FAT32)."
         } else {
             Write-Host "Copying ISO contents to $usbRoot ..." -ForegroundColor Cyan
             Copy-TreeWithProgress -SourceRoot $isoRoot -DestRoot $usbRoot
@@ -326,7 +351,7 @@ if ($Mode -eq "windows") {
 
     Write-Host "Flushing file system buffers..." -ForegroundColor Cyan
     Write-VolumeCache -DriveLetter $driveLetter -ErrorAction SilentlyContinue
-    Write-Host "DONE! Bootable Windows USB ($PartitionScheme + FAT32) ready at $usbRoot" -ForegroundColor Green
+    Write-Host "DONE! Bootable Windows USB ($PartitionScheme + $resolvedFs) ready at $usbRoot" -ForegroundColor Green
 } else {
     # Raw DD-style sector write for hybrid Linux ISOs
     Write-Host "Clearing partition table on Disk $DiskNumber via diskpart so Windows releases volume locks..." -ForegroundColor Cyan
